@@ -1,27 +1,24 @@
+import mongoose from "mongoose";
 import dotenv from "dotenv";
-import pkg from "pg";
 
 dotenv.config();
 
-const { Pool, types } = pkg;
+const connectDB = async () => {
+  const mongoUri = process.env.MONGO_URI || process.env.DATABASE_URL;
 
-// Return DATE columns (OID 1082) as "YYYY-MM-DD" strings
-types.setTypeParser(1082, (val) => val);
+  if (!mongoUri) {
+    throw new Error("MONGO_URI is required to connect to MongoDB");
+  }
 
-const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    ssl: {
-        rejectUnauthorized: false,
-    },
-});
+  mongoose.connection.on("connected", () => {
+    console.log("Connected to MongoDB");
+  });
 
-pool.on("connect", () => {
-    console.log("Connected to Neon PostgreSQL");
-});
+  mongoose.connection.on("error", (error) => {
+    console.error("MongoDB connection error:", error);
+  });
 
-pool.on("error", (err) => {
-    console.error("Unexpected PostgreSQL error:", err);
-    process.exit(-1);
-});
+  await mongoose.connect(mongoUri);
+};
 
-export default pool;
+export default connectDB;

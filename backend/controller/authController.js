@@ -1,61 +1,53 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-import pool from "../db.js";
 import dotenv from "dotenv";
+import User from "../models/User.js";
+import Category from "../models/Category.js";
 import defaultCategories from "../utilities/defaultCategories.js";
 
 const GOOGLE_TOKEN_INFO_URL = "https://oauth2.googleapis.com/tokeninfo";
 
 dotenv.config();
 
-const signToken = (userId) => {
-  return jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: "7d" });
-};
+const signToken = (userId) => jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: "7d" });
 
-const createDefaultCategories = async (client, userId) => {
-  for (const cat of defaultCategories) {
-    await client.query(
-      `INSERT INTO categories
-        (user_id, name, type, icon, color, is_default)
-        VALUES ($1, $2, $3, $4, $5, true)
-        ON CONFLICT (user_id, name, type) DO NOTHING`,
-      [userId, cat.name, cat.type, cat.icon, cat.color]
-    );
-  }
+const createDefaultCategories = async (userId) => {
+  const categories = defaultCategories.map((cat) => ({
+    user: userId,
+    name: cat.name,
+    type: cat.type,
+    icon: cat.icon,
+    color: cat.color,
+    isDefault: true,
+  }));
+
+  await Category.insertMany(categories, { ordered: false }).catch((error) => {
+    if (error.code !== 11000) throw error;
+  });
 };
 
 const normalizeUser = (user) => ({
-  id: user.id,
+  id: user._id,
   name: user.username,
   email: user.email,
   currency: user.currency,
-  authProvider: user.auth_provider,
-  picture: user.avatar_url,
-  createdAt: user.created_at,
+  authProvider: user.authProvider,
+  picture: user.avatarUrl,
+  createdAt: user.createdAt,
 });
 
 const verifyGoogleCredential = async (credential) => {
   const params = new URLSearchParams({ id_token: credential });
   const response = await fetch(`${GOOGLE_TOKEN_INFO_URL}?${params.toString()}`);
 
-  if (!response.ok) {
-    throw new Error("Google credential could not be verified");
-  }
+  if (!response.ok) throw new Error("Google credential could not be verified");
 
   const payload = await response.json();
   const clientId = process.env.GOOGLE_CLIENT_ID;
 
-  if (!clientId) {
-    throw new Error("GOOGLE_CLIENT_ID is not configured");
-  }
-
-  if (payload.aud !== clientId) {
-    throw new Error("Google credential audience is invalid");
-  }
-
-  if (!payload.email || payload.email_verified !== "true") {
-    throw new Error("Google account email is not verified");
-  }
+  if (!clientId) throw new Error("GOOGLE_CLIENT_ID is not configured");
+  if (payload.aud !== clientId) throw new Error("Google credential audience is invalid");
+  if (!payload.email || payload.email_verified !== "true") throw new Error("Google account email is not verified");
 
   return payload;
 };
@@ -63,80 +55,44 @@ const verifyGoogleCredential = async (credential) => {
 export const register = async (req, res) => {
   const { name, email, password, currency = "RUPEES" } = req.body;
 
-  if (!name || !email || !password) {
-    return res.status(400).json({ message: "Name, email and password are required" });
-  }
-
-  if (password.length < 6) {
-    return res.status(400).json({ message: "Password must be at least 6 characters long" });
-  }
-
-  const client = await pool.connect();
+  if (!name || !email || !password) return res.status(400).json({ message: "Name, email and password are required" });
+  if (password.length < 6) return res.status(400).json({ message: "Password must be at least 6 characters long" });
 
   try {
-    const existing = await client.query("SELECT id FROM users WHERE email = $1", [email]);
+    const existing = await User.findOne({ email: email.toLowerCase() });
+    if (existing) return res.status(400).json({ message: "User already exists" });
 
-    if (existing.rows.length > 0) {
-      return res.status(400).json({ message: "User already exists" });
-    }
+    const user = await User.create({
+      username: name,
+      email,
+      passwordHash: await bcrypt.hash(password, 10),
+      currency,
+      authProvider: "local",
+    });
 
-    await client.query("BEGIN");
+    await createDefaultCategories(user._id);
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const userResult = await client.query(
-      `INSERT INTO users (username, email, password_hash, currency, auth_provider)
-       VALUES ($1, $2, $3, $4, 'local')
-       RETURNING id, username, email, currency, auth_provider, avatar_url, created_at`,
-      [name, email, hashedPassword, currency]
-    );
-
-    const user = userResult.rows[0];
-    await createDefaultCategories(client, user.id);
-    await client.query("COMMIT");
-
-    res.status(201).json({ user: normalizeUser(user), token: signToken(user.id) });
+    res.status(201).json({ user: normalizeUser(user), token: signToken(user._id) });
   } catch (error) {
-    await client.query("ROLLBACK");
     console.error("Register Error:", error);
     res.status(500).json({ message: "Server Error" });
-  } finally {
-    client.release();
   }
 };
 
 export const login = async (req, res) => {
   const { email, password } = req.body;
 
-  if (!email || !password) {
-    return res.status(400).json({ message: "Email and password are required" });
-  }
+  if (!email || !password) return res.status(400).json({ message: "Email and password are required" });
 
   try {
-    const result = await pool.query(
-      `SELECT id, username, email, password_hash, currency, auth_provider, avatar_url, created_at
-       FROM users
-       WHERE email = $1`,
-      [email]
-    );
+    const user = await User.findOne({ email: email.toLowerCase() });
+    if (!user) return res.status(400).json({ message: "Invalid credentials" });
+    if (!user.passwordHash) return res.status(400).json({ message: "Please continue with Google for this account" });
 
-    if (result.rows.length === 0) {
-      return res.status(400).json({ message: "Invalid credentials" });
-    }
+    const match = await bcrypt.compare(password, user.passwordHash);
+    if (!match) return res.status(400).json({ message: "Invalid credentials" });
 
-    const user = result.rows[0];
-
-    if (!user.password_hash) {
-      return res.status(400).json({ message: "Please continue with Google for this account" });
-    }
-
-    const match = await bcrypt.compare(password, user.password_hash);
-
-    if (!match) {
-      return res.status(400).json({ message: "Invalid credentials" });
-    }
-
-    res.json({ user: normalizeUser(user), token: signToken(user.id) });
+    res.json({ user: normalizeUser(user), token: signToken(user._id) });
   } catch (error) {
     console.error("Login Error:", error);
     res.status(500).json({ message: "Server Error" });
@@ -146,73 +102,42 @@ export const login = async (req, res) => {
 export const googleAuth = async (req, res) => {
   const { credential, currency = "RUPEES" } = req.body;
 
-  if (!credential) {
-    return res.status(400).json({ message: "Google credential is required" });
-  }
-
-  const client = await pool.connect();
+  if (!credential) return res.status(400).json({ message: "Google credential is required" });
 
   try {
     const googleUser = await verifyGoogleCredential(credential);
+    let user = await User.findOne({ $or: [{ email: googleUser.email.toLowerCase() }, { googleId: googleUser.sub }] });
 
-    await client.query("BEGIN");
-
-    let userResult = await client.query(
-      `SELECT id, username, email, currency, auth_provider, avatar_url, created_at
-       FROM users
-       WHERE email = $1 OR google_id = $2
-       LIMIT 1`,
-      [googleUser.email, googleUser.sub]
-    );
-
-    if (userResult.rows.length === 0) {
-      userResult = await client.query(
-        `INSERT INTO users (username, email, google_id, currency, auth_provider, avatar_url)
-         VALUES ($1, $2, $3, $4, 'google', $5)
-         RETURNING id, username, email, currency, auth_provider, avatar_url, created_at`,
-        [googleUser.name || googleUser.email, googleUser.email, googleUser.sub, currency, googleUser.picture]
-      );
-
-      await createDefaultCategories(client, userResult.rows[0].id);
+    if (!user) {
+      user = await User.create({
+        username: googleUser.name || googleUser.email,
+        email: googleUser.email,
+        googleId: googleUser.sub,
+        currency,
+        authProvider: "google",
+        avatarUrl: googleUser.picture,
+      });
+      await createDefaultCategories(user._id);
     } else {
-      userResult = await client.query(
-        `UPDATE users
-         SET google_id = COALESCE(google_id, $2),
-             avatar_url = COALESCE($3, avatar_url),
-             auth_provider = CASE WHEN auth_provider = 'local' THEN 'local' ELSE 'google' END
-         WHERE id = $1
-         RETURNING id, username, email, currency, auth_provider, avatar_url, created_at`,
-        [userResult.rows[0].id, googleUser.sub, googleUser.picture]
-      );
+      user.googleId ||= googleUser.sub;
+      user.avatarUrl = googleUser.picture || user.avatarUrl;
+      if (user.authProvider !== "local") user.authProvider = "google";
+      await user.save();
     }
 
-    await client.query("COMMIT");
-
-    const user = userResult.rows[0];
-    res.json({ user: normalizeUser(user), token: signToken(user.id) });
+    res.json({ user: normalizeUser(user), token: signToken(user._id) });
   } catch (error) {
-    await client.query("ROLLBACK");
     console.error("Google Auth Error:", error);
     res.status(401).json({ message: error.message || "Google authentication failed" });
-  } finally {
-    client.release();
   }
 };
 
 export const getMe = async (req, res) => {
   try {
-    const result = await pool.query(
-      `SELECT id, username, email, currency, auth_provider, avatar_url, created_at
-       FROM users
-       WHERE id = $1`,
-      [req.userId]
-    );
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    res.json(normalizeUser(result.rows[0]));
+    res.json(normalizeUser(user));
   } catch (error) {
     console.error("Get Me Error:", error);
     res.status(500).json({ message: "Server Error" });

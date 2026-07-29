@@ -1,11 +1,21 @@
-import React from 'react'
+import AuthCard from './components/Auth/AuthCard'
+import FeatureStack from './components/Features/FeatureStack'
+import Hero from './components/Hero/Hero'
+import { useSession } from './hooks/useSession'
+import './App.css'
 
-const App = () => {
+function App() {
+  const { session, saveSession, clearSession } = useSession()
+
   return (
-   <>
-   <div id = "younger">my name is prependra singh</div>
-   <div id = "elder">my name is harendra singh</div>
-   </>
+    <main className="app-shell">
+      <Hero />
+
+      <section className="auth-section" id="auth">
+        <FeatureStack />
+        <AuthCard session={session} onSessionSave={saveSession} onSignOut={clearSession} />
+      </section>
+    </main>
   )
 }
 

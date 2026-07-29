@@ -1,255 +1,85 @@
-import pool from "../db.js";
+import Budget from "../models/Budget.js";
+import Transaction from "../models/Transaction.js";
+import User from "../models/User.js";
 import { analyzeBudgetList } from "../utilities/gemini.js";
 
-// =======================
-// Get All Budgets
-// =======================
+const formatBudget = async (budget) => {
+  const spent = await Transaction.aggregate([
+    { $match: { user: budget.user, category: budget.category._id || budget.category, type: "expense", transactionDate: { $gte: budget.startDate, $lte: budget.endDate } } },
+    { $group: { _id: null, total: { $sum: "$amount" } } },
+  ]);
+
+  return {
+    id: budget._id,
+    category_id: budget.category._id || budget.category,
+    amount: budget.amount,
+    period: budget.period,
+    start_date: budget.startDate?.toISOString().split("T")[0],
+    end_date: budget.endDate?.toISOString().split("T")[0],
+    category_name: budget.category?.name,
+    category_icon: budget.category?.icon,
+    category_color: budget.category?.color,
+    spent: spent[0]?.total || 0,
+  };
+};
+
 export const getBudget = async (req, res) => {
   try {
-    const result = await pool.query(
-      `SELECT
-          b.id,
-          b.category_id,
-          b.amount,
-          b.period,
-          b.start_date,
-          b.end_date,
-          c.name AS category_name,
-          c.icon AS category_icon,
-          c.color AS category_color,
-          COALESCE(SUM(t.amount), 0) AS spent
-      FROM budgets b
-      JOIN categories c
-        ON c.id = b.category_id
-      LEFT JOIN transactions t
-        ON t.category_id = b.category_id
-       AND t.user_id = b.user_id
-       AND t.type = 'expense'
-       AND t.transaction_date BETWEEN b.start_date AND b.end_date
-      WHERE b.user_id = $1
-      GROUP BY
-        b.id,
-        b.category_id,
-        b.amount,
-        b.period,
-        b.start_date,
-        b.end_date,
-        c.name,
-        c.icon,
-        c.color
-      ORDER BY c.name`,
-      [req.userId],
-    );
-
-    res.json(result.rows);
+    const budgets = await Budget.find({ user: req.userId }).populate("category");
+    res.json(await Promise.all(budgets.map(formatBudget)));
   } catch (error) {
     console.error("getBudget Error:", error);
-
-    res.status(500).json({
-      message: "Server Error",
-    });
+    res.status(500).json({ message: "Server Error" });
   }
 };
 
-// =======================
-// Create Budget
-// =======================
 export const createBudget = async (req, res) => {
-  // console.log(req.body);
   const { categoryId, amount, period = "monthly", startDate } = req.body;
-
-  if (!categoryId || !amount) {
-    return res.status(400).json({
-      message: "Category and amount are required",
-    });
-  }
-
-  if (!["monthly", "weekly"].includes(period)) {
-    return res.status(400).json({
-      message: "Period must be monthly or weekly",
-    });
-  }
+  if (!categoryId || !amount) return res.status(400).json({ message: "Category and amount are required" });
+  if (!["monthly", "weekly"].includes(period)) return res.status(400).json({ message: "Period must be monthly or weekly" });
 
   try {
     const today = new Date();
-
-    const monthStart = `${today.getFullYear()}-${String(
-      today.getMonth() + 1,
-    ).padStart(2, "0")}-01`;
-
-    const effectiveStart = startDate || monthStart;
-
-    const start = new Date(effectiveStart);
-    let end = new Date(start);
-
-    if (period === "weekly") {
-      end.setDate(end.getDate() + 6);
-    } else {
-      end.setMonth(end.getMonth() + 1);
-      end.setDate(end.getDate() - 1);
-    }
-
-    const endDate = end.toISOString().split("T")[0];
-
-    const result = await pool.query(
-      `INSERT INTO budgets
-      (
-        user_id,
-        category_id,
-        amount,
-        period,
-        start_date,
-        end_date
-      )
-      VALUES ($1,$2,$3,$4,$5,$6)
-      RETURNING *`,
-      [req.userId, categoryId, amount, period, effectiveStart, endDate],
-    );
-
-    res.status(201).json({
-      budget: result.rows[0],
-    });
+    const start = new Date(startDate || new Date(today.getFullYear(), today.getMonth(), 1));
+    const end = new Date(start);
+    period === "weekly" ? end.setDate(end.getDate() + 6) : (end.setMonth(end.getMonth() + 1), end.setDate(end.getDate() - 1));
+    const budget = await Budget.create({ user: req.userId, category: categoryId, amount, period, startDate: start, endDate: end });
+    res.status(201).json({ budget });
   } catch (error) {
-    if (error.code === "23505") {
-      return res.status(400).json({
-        message: "Budget already exists for this category and period",
-      });
-    }
-
+    if (error.code === 11000) return res.status(400).json({ message: "Budget already exists for this category and period" });
     console.error("createBudget Error:", error);
-
-    res.status(500).json({
-      message: "Server Error",
-    });
+    res.status(500).json({ message: "Server Error" });
   }
 };
 
-// =======================
-// Update Budget
-// =======================
 export const updateBudget = async (req, res) => {
-  const { id } = req.params;
-  const { amount, period } = req.body;
-
   try {
-    const result = await pool.query(
-      `UPDATE budgets
-       SET
-          amount = COALESCE($1, amount),
-          period = COALESCE($2, period)
-       WHERE
-          id = $3
-       AND
-          user_id = $4
-       RETURNING *`,
-      [amount, period, id, req.userId],
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({
-        message: "Budget not found",
-      });
-    }
-
-    res.json({
-      budget: result.rows[0],
-    });
+    const budget = await Budget.findOneAndUpdate({ _id: req.params.id, user: req.userId }, { $set: req.body }, { new: true, runValidators: true });
+    if (!budget) return res.status(404).json({ message: "Budget not found" });
+    res.json({ budget });
   } catch (error) {
     console.error("updateBudget Error:", error);
-
-    res.status(500).json({
-      message: "Server Error",
-    });
+    res.status(500).json({ message: "Server Error" });
   }
 };
 
-// =======================
-// Delete Budget
-// =======================
 export const deleteBudget = async (req, res) => {
-  const { id } = req.params;
-
   try {
-    const result = await pool.query(
-      `DELETE FROM budgets
-       WHERE id = $1
-       AND user_id = $2
-       RETURNING id`,
-      [id, req.userId],
-    );
-
-    if (result.rowCount === 0) {
-      return res.status(404).json({
-        message: "Budget not found",
-      });
-    }
-
-    res.json({
-      message: "Budget deleted successfully",
-    });
+    const budget = await Budget.findOneAndDelete({ _id: req.params.id, user: req.userId });
+    if (!budget) return res.status(404).json({ message: "Budget not found" });
+    res.json({ message: "Budget deleted successfully" });
   } catch (error) {
     console.error("deleteBudget Error:", error);
-
-    res.status(500).json({
-      message: "Server Error",
-    });
+    res.status(500).json({ message: "Server Error" });
   }
 };
 
 export const getBudgets = async (req, res) => {
   try {
-    const result = await pool.query(
-      `
-            SELECT 
-                  b.id,
-                  b.category_id,
-                  b.amount,
-                  b.period,
-                  b.start_date,
-                  c.name AS category_name,
-                  c.icon AS category_icon,
-                  c.color AS category_color,
-                  COALESCE(SUM(t.amount ) , 0) AS spent 
-                  FROM budgets b
-                  JOIN categories c ON c.id = b.category_id
-                  LEFT JOIN transactions t
-                  ON t.category_id = b.category_id
-                  AND t.user_id = b.user_id
-                  AND t.type = 'expense'
-                  AND (
-                  (b.period = 'monthly' AND t.transaction_date >= date_trunc('month' , CURRENT_DATE))
-                  OR (b.period = 'weekly' AND t.transaction_date >= date_trunc('week' , CURRENT_DATE))
-                  )
-
-                  WHERE b.user_id = $1
-                  GROUP BY
-b.id,
-b.category_id,
-b.amount,
-b.period,
-b.start_date,
-c.name,
-c.icon,
-c.color
-                  ORDER BY c.name
-            `,
-      [req.userId],
-    );
-
-    if (result.rows.length === 0) {
-      return res.json({ analyses: [] });
-    }
-
-    const userRes = await pool.query(
-      `SELECT currency FROM users WHERE id = $1`,
-      [req.userId],
-    );
-    const currency = userRes.rows[0]?.currency || "RUPEES";
-
-    const data = await analyzeBudgetList({
-      budgets: result.rows,
-      currency,
-    });
+    const budgets = await Budget.find({ user: req.userId }).populate("category");
+    if (budgets.length === 0) return res.json({ analyses: [] });
+    const user = await User.findById(req.userId).select("currency");
+    const data = await analyzeBudgetList({ budgets: await Promise.all(budgets.map(formatBudget)), currency: user?.currency || "RUPEES" });
     res.json(data);
   } catch (error) {
     console.error("getBudgets Error", error);

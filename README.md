@@ -60,5 +60,5 @@ Deploy `backend` as a Node web service and `frontend` as a static Vite build. Se
 - The client uses sessionStorage for JWT sessions: signing out or closing the browser session removes the token.
 - The transaction listing currently requests up to 200 recent records; API-side pagination is needed for very large histories.
 - `npm run migrate:reset` **deletes all tables and data**. Do not use on production.
-- Removing a category deletes its related transactions and budgets because of the current schema's cascading foreign keys. Back up important data and be cautious with category deletion.
+- Deleting a category with associated transactions or budgets is blocked by the API. Avoid bypassing the application because database foreign keys still use cascading deletes.
 - Backend and database integration should be tested in a configured environment before production use.

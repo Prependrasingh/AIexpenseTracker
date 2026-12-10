@@ -9,7 +9,12 @@ if (!process.env.GEMINI_API_KEY) {
   );
 }
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const getAI = () => {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY is not configured");
+  }
+  return new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+};
 
 // ── Strip markdown code fences from Gemini response ──────────────────────────
 const stripMarkdown = (text) => {
@@ -84,7 +89,7 @@ Constraints:
 - Tone: friendly but honest`;
 
   try {
-    const result = await ai.models.generateContent({
+    const result = await getAI().models.generateContent({
       model: "gemini-2.5-flash",
       contents: prompt,
     });
@@ -160,7 +165,7 @@ Constraints:
 - Tone: direct and helpful`;
 
   try {
-    const result = await ai.models.generateContent({
+    const result = await getAI().models.generateContent({
       model: "gemini-2.5-flash",
       contents: prompt,
     });
@@ -218,7 +223,7 @@ Constraints:
 - Tone: motivating and practical`;
 
   try {
-    const result = await ai.models.generateContent({
+    const result = await getAI().models.generateContent({
       model: "gemini-2.5-flash",
       contents: prompt,
     });
@@ -283,7 +288,7 @@ Constraints:
 - Tone: friendly and helpful`;
 
   try {
-    const result = await ai.models.generateContent({
+    const result = await getAI().models.generateContent({
       model: "gemini-2.5-flash",
       contents: prompt,
     });
@@ -350,7 +355,7 @@ Constraints:
 - Tone: constructive and solution-focused`;
 
   try {
-    const result = await ai.models.generateContent({
+    const result = await getAI().models.generateContent({
       model: "gemini-2.5-flash",
       contents: prompt,
     });

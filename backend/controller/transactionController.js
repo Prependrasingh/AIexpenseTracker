@@ -93,7 +93,7 @@ export const createTransaction = async (req, res) => {
         transactionDate,
     } = req.body;
 
-    if (!amount || !type || !transactionDate) {
+    if (!categoryId || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !type || !/^\d{4}-\d{2}-\d{2}$/.test(transactionDate || "")) {
         return res.status(400).json({
             message: "Amount, type and transaction date are required",
         });
@@ -106,6 +106,11 @@ export const createTransaction = async (req, res) => {
     }
 
     try {
+        const ownedCategory = await pool.query(
+            "SELECT id FROM categories WHERE id = $1 AND user_id = $2 AND type = $3",
+            [categoryId, req.userId, type]
+        );
+        if (!ownedCategory.rowCount) return res.status(400).json({message: "Invalid category for this transaction"});
         const result = await pool.query(
             `INSERT INTO transactions
             (
@@ -203,6 +208,20 @@ export const updateTransaction = async (req, res) => {
 
     try {
 
+        const existing = await pool.query(
+            "SELECT category_id, type FROM transactions WHERE id = $1 AND user_id = $2", [id, req.userId]
+        );
+        if (!existing.rowCount) return res.status(404).json({message: "Transaction not found"});
+        const nextType = type ?? existing.rows[0].type;
+        const nextCategory = categoryId ?? existing.rows[0].category_id;
+        if (!["income", "expense"].includes(nextType) || (amount != null && (!Number.isFinite(Number(amount)) || Number(amount) <= 0))) {
+            return res.status(400).json({message: "Invalid amount or transaction type"});
+        }
+        if (transactionDate != null && !/^\d{4}-\d{2}-\d{2}$/.test(transactionDate)) return res.status(400).json({message: "Invalid date"});
+        const ownedCategory = await pool.query(
+            "SELECT id FROM categories WHERE id = $1 AND user_id = $2 AND type = $3", [nextCategory, req.userId, nextType]
+        );
+        if (!ownedCategory.rowCount) return res.status(400).json({message: "Invalid category for this transaction"});
         const result = await pool.query(
             `UPDATE transactions
             SET

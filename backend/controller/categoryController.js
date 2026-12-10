@@ -111,6 +111,17 @@ export const deleteCategory = async (req, res) => {
   const { id } = req.params;
 
   try {
+    const dependents = await pool.query(
+      `SELECT
+        (SELECT COUNT(*) FROM transactions WHERE category_id = $1 AND user_id = $2) AS transactions,
+        (SELECT COUNT(*) FROM budgets WHERE category_id = $1 AND user_id = $2) AS budgets`,
+      [id, req.userId]
+    );
+    if (Number(dependents.rows[0].transactions) > 0 || Number(dependents.rows[0].budgets) > 0) {
+      return res.status(409).json({
+        message: "Cannot delete a category used by transactions or budgets. Reassign or delete those records first."
+      });
+    }
     const result = await pool.query(
       `DELETE FROM categories
        WHERE id = $1

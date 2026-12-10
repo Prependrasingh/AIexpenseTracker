@@ -58,7 +58,7 @@ export const createBudget = async (req, res) => {
   // console.log(req.body);
   const { categoryId, amount, period = "monthly", startDate } = req.body;
 
-  if (!categoryId || !amount) {
+  if (!categoryId || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
     return res.status(400).json({
       message: "Category and amount are required",
     });
@@ -71,6 +71,9 @@ export const createBudget = async (req, res) => {
   }
 
   try {
+    const category = await pool.query("SELECT id FROM categories WHERE id = $1 AND user_id = $2 AND type = 'expense'", [categoryId, req.userId]);
+    if (!category.rowCount) return res.status(400).json({message: "Invalid expense category"});
+    if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return res.status(400).json({message: "Invalid start date"});
     const today = new Date();
 
     const monthStart = `${today.getFullYear()}-${String(
@@ -85,8 +88,7 @@ export const createBudget = async (req, res) => {
     if (period === "weekly") {
       end.setDate(end.getDate() + 6);
     } else {
-      end.setMonth(end.getMonth() + 1);
-      end.setDate(end.getDate() - 1);
+      end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0));
     }
 
     const endDate = end.toISOString().split("T")[0];
@@ -132,6 +134,8 @@ export const updateBudget = async (req, res) => {
   const { amount, period } = req.body;
 
   try {
+    if (amount != null && (!Number.isFinite(Number(amount)) || Number(amount) <= 0)) return res.status(400).json({message: "Budget must be positive"});
+    if (period != null && !["weekly", "monthly"].includes(period)) return res.status(400).json({message: "Invalid period"});
     const result = await pool.query(
       `UPDATE budgets
        SET

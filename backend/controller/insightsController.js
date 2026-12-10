@@ -5,7 +5,7 @@ import {
   generateSavingTips, // ✅ Fix 6: was imported correctly but called as generateSavingsTips in controller
 } from "../utilities/gemini.js";
 
-console.log(process.env.GEMINI_API_KEY);
+
 
 // ── Get user's preferred currency ─────────────────────────────────────────────
 const getUserCurrency = async (userId) => {
@@ -152,7 +152,7 @@ const buildSavingsTips = async (userId) => {
     currency,
   });
 
-  return { content, periodStart: null, periodEnd: null };
+  return { content, periodStart: new Date().toISOString().slice(0,10), periodEnd: new Date().toISOString().slice(0,10) };
 };
 
 // ── Build Budget Alert ────────────────────────────────────────────────────────
@@ -207,7 +207,7 @@ const buildBudgetAlert = async (userId, categoryId) => {
     currency,
   });
 
-  return { content, periodStart: null, periodEnd: null };
+  return { content, periodStart: new Date().toISOString().slice(0,10), periodEnd: new Date().toISOString().slice(0,10) };
 };
 
 // ── Generate Insights (main route handler) ────────────────────────────────────
